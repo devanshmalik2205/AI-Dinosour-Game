@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { HandLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import { supabase } from './supabaseClient';
 
 /* -------------------------------------------------------------------------- */
 /* CONSTANTS & ASSETS                                                         */
@@ -24,6 +25,14 @@ const ASSET_PATHS = {
 
 const SCREEN_WIDTH = 1100;
 const SCREEN_HEIGHT = 600;
+
+const LEADERBOARD_STORAGE_KEY = 'dino_leaderboard_v2';
+const DEFAULT_PHYSICS = {
+  BASE_SPEED: 4,
+  JUMP_VELOCITY: 11,
+  GRAVITY: 0.38,
+  HEIGHT_SCALE: 1.5,
+};
 
 const CONFIG = {
   AI: {
@@ -107,13 +116,18 @@ const useHandTracking = (overlayCanvasRef) => {
 
   const initAIAndCamera = useCallback(async () => {
     try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setError("Camera access requires HTTPS (or localhost) on mobile browsers.");
+        return;
+      }
+
       setBootMessage("Loading Vision API...");
       const vision = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
       );
       
       setBootMessage("Loading Hand Model...");
-      landmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
+      const modelOptions = {
         baseOptions: {
           modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
           delegate: "GPU"
@@ -123,21 +137,42 @@ const useHandTracking = (overlayCanvasRef) => {
         minHandDetectionConfidence: 0.6,
         minHandPresenceConfidence: 0.6,
         minTrackingConfidence: 0.6
-      });
+      };
+
+      try {
+        landmarkerRef.current = await HandLandmarker.createFromOptions(vision, modelOptions);
+      } catch {
+        // Fallback to CPU delegate for mobile devices without compatible WebGL GPU support
+        landmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
+          ...modelOptions,
+          baseOptions: { ...modelOptions.baseOptions, delegate: "CPU" }
+        });
+      }
 
       setBootMessage("Starting Camera...");
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, facingMode: "user" }
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          facingMode: "user"
+        },
+        audio: false
       });
       streamRef.current = stream;
       
       if (videoRef.current) {
+        videoRef.current.setAttribute('playsinline', '');
+        videoRef.current.muted = true;
         videoRef.current.srcObject = stream;
         videoRef.current.onloadedmetadata = async () => {
           try {
+            if (overlayCanvasRef.current && videoRef.current.videoWidth && videoRef.current.videoHeight) {
+              overlayCanvasRef.current.width = videoRef.current.videoWidth;
+              overlayCanvasRef.current.height = videoRef.current.videoHeight;
+            }
             await videoRef.current.play();
             setIsAiReady(true);
-          } catch(e) {
+          } catch {
             setError("Auto-play prevented by browser.");
           }
         };
@@ -145,7 +180,7 @@ const useHandTracking = (overlayCanvasRef) => {
     } catch (err) {
       setError(err.message || "Failed to load camera/AI.");
     }
-  }, []);
+  }, [overlayCanvasRef]);
 
   const drawOverlay = (landmarks) => {
     if (!overlayCanvasRef.current) return;
@@ -500,12 +535,18 @@ class GameEngine {
 }
 
 /* STREAMING_CHUNK:Camera UI Overlay */
-const CameraOverlay = ({ videoRef, overlayCanvasRef, isReady }) => {
+const CameraOverlay = ({ videoRef, overlayCanvasRef, isReady, gesture }) => {
   return (
     <div className="relative w-full h-full bg-black flex items-center justify-center">
-      <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1] opacity-50" />
-      <canvas ref={overlayCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
-      {!isReady && <div className="absolute inset-0 flex items-center justify-center text-white text-xs font-bold text-center bg-black/80 z-10">Loading AI...</div>}
+      <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1] opacity-60" />
+      <canvas ref={overlayCanvasRef} width={320} height={240} className="absolute inset-0 w-full h-full object-cover pointer-events-none" />
+      {!isReady ? (
+        <div className="absolute inset-0 flex items-center justify-center text-white text-xs font-bold text-center bg-black/80 z-10 p-2">Loading AI...</div>
+      ) : (
+        <div className="absolute bottom-2 left-2 z-10 px-2 py-0.5 rounded-full bg-black/75 text-white text-[11px] font-bold tracking-wide pointer-events-none">
+          {gesture === 'JUMP' ? '✊ JUMP' : gesture === 'RUN' ? '🖐️ RUN' : 'Show Hand'}
+        </div>
+      )}
     </div>
   );
 };
@@ -518,17 +559,8 @@ export default function App() {
   const [playerName, setPlayerName] = useState('');
   const [leaderboard, setLeaderboard] = useState([]);
 
-  // Settings Modal State
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [adminPassword, setAdminPassword] = useState('');
-  const [adminError, setAdminError] = useState('');
-
-  // Loaded Settings
-  const [baseSpeed, setBaseSpeed] = useState(() => Number(localStorage.getItem('dino_cfg_speed')) || 4); 
-  const [jumpVelocity, setJumpVelocity] = useState(() => Number(localStorage.getItem('dino_cfg_jump')) || 11); 
-  const [gravity, setGravity] = useState(() => Number(localStorage.getItem('dino_cfg_grav')) || 0.38); 
-  const [heightScale, setHeightScale] = useState(() => Number(localStorage.getItem('dino_cfg_hscale')) || 1.5); 
-  const [configSaved, setConfigSaved] = useState(false);
+  // Mobile Leaderboard Modal State
+  const [showLeaderboardModal, setShowLeaderboardModal] = useState(false);
 
   // Screensaver Tracking
   const [isScreensaver, setIsScreensaver] = useState(false);
@@ -577,27 +609,6 @@ export default function App() {
     return () => events.forEach(e => window.removeEventListener(e, pingActivity));
   }, [pingActivity]);
 
-  const saveConfig = () => {
-    localStorage.setItem('dino_cfg_speed', baseSpeed);
-    localStorage.setItem('dino_cfg_jump', jumpVelocity);
-    localStorage.setItem('dino_cfg_grav', gravity);
-    localStorage.setItem('dino_cfg_hscale', heightScale);
-    setConfigSaved(true);
-    setTimeout(() => setConfigSaved(false), 2000);
-  };
-
-  const handleClearLeaderboard = () => {
-    if (adminPassword === 'sata_bmu_123') {
-      setLeaderboard([]);
-      localStorage.removeItem('dino_leaderboard');
-      setAdminPassword('');
-      setAdminError('Leaderboard Cleared Successfully!');
-      setTimeout(() => setAdminError(''), 3000);
-    } else {
-      setAdminError('Incorrect Password');
-    }
-  };
-
   useEffect(() => {
     if (!document.getElementById('tailwind-cdn')) {
       const script = document.createElement('script');
@@ -630,9 +641,44 @@ export default function App() {
       img.src = src;
     });
 
-    const savedBoard = localStorage.getItem('dino_leaderboard');
-    if (savedBoard) setLeaderboard(JSON.parse(savedBoard));
+    // Clear legacy localStorage leaderboard data
+    localStorage.removeItem('dino_leaderboard');
+    localStorage.removeItem(LEADERBOARD_STORAGE_KEY);
   }, []);
+
+  const fetchLeaderboard = useCallback(async () => {
+    if (!supabase) return;
+    const { data, error } = await supabase
+      .from('leaderboard')
+      .select('name, score')
+      .order('score', { ascending: false })
+      .order('updated_at', { ascending: true })
+      .limit(10);
+
+    if (!error && data) {
+      setLeaderboard(data);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLeaderboard();
+    if (!supabase) return;
+
+    const channel = supabase
+      .channel('public-leaderboard')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'leaderboard' },
+        () => {
+          fetchLeaderboard();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [fetchLeaderboard]);
 
   const { videoRef, isAiReady, error: cameraError, gesture, bootMessage } = useHandTracking(overlayCanvasRef);
 
@@ -666,7 +712,16 @@ export default function App() {
 
   useEffect(() => {
     if (canvasRef.current && !engineRef.current && appState !== 'LOADING_ASSETS' && appState !== 'BOOTING' && appState !== 'ERROR') {
-      engineRef.current = new GameEngine(canvasRef.current, images, handleGameOver, getInputs, baseSpeed, jumpVelocity, gravity, heightScale);
+      engineRef.current = new GameEngine(
+        canvasRef.current,
+        images,
+        handleGameOver,
+        getInputs,
+        DEFAULT_PHYSICS.BASE_SPEED,
+        DEFAULT_PHYSICS.JUMP_VELOCITY,
+        DEFAULT_PHYSICS.GRAVITY,
+        DEFAULT_PHYSICS.HEIGHT_SCALE
+      );
       
       const ctx = canvasRef.current.getContext('2d', { alpha: false });
       ctx.fillStyle = "#FFFFFF";
@@ -675,28 +730,6 @@ export default function App() {
       if (images.DINO_RUN1) ctx.drawImage(images.DINO_RUN1, 80, 310);
     }
   }, [appState, images, getInputs]); 
-
-  useEffect(() => {
-    if (engineRef.current) {
-      engineRef.current.baseSpeed = baseSpeed;
-      if (appState === 'IDLE') engineRef.current.game_speed = baseSpeed;
-    }
-  }, [baseSpeed, appState]);
-
-  useEffect(() => {
-    if (engineRef.current) {
-      engineRef.current.player.JUMP_VEL = jumpVelocity;
-      if (!engineRef.current.player.dino_jump) engineRef.current.player.jump_vel = jumpVelocity;
-    }
-  }, [jumpVelocity]);
-
-  useEffect(() => {
-    if (engineRef.current) engineRef.current.gravity = gravity;
-  }, [gravity]);
-
-  useEffect(() => {
-    if (engineRef.current) engineRef.current.heightScale = heightScale;
-  }, [heightScale]);
 
   useEffect(() => {
     if (!isAiReady) return;
@@ -736,28 +769,38 @@ export default function App() {
     setAppState('GAME_OVER');
     setScore(finalScore);
     
-    setLeaderboard(prev => {
-      const currentName = playerNameRef.current.trim();
-      if (!currentName) return prev;
-
-      const existing = prev.find(p => p.name.toLowerCase() === currentName.toLowerCase());
-      let updated;
-      
-      if (existing) {
-        if (finalScore > existing.score) {
-          updated = prev.map(p => p.name.toLowerCase() === currentName.toLowerCase() ? { ...p, score: finalScore } : p);
+    const currentName = playerNameRef.current.trim();
+    if (currentName) {
+      // Optimistic local update for immediate feedback
+      setLeaderboard(prev => {
+        const existing = prev.find(p => p.name.toLowerCase() === currentName.toLowerCase());
+        let updated;
+        
+        if (existing) {
+          if (finalScore > existing.score) {
+            updated = prev.map(p => p.name.toLowerCase() === currentName.toLowerCase() ? { ...p, score: finalScore } : p);
+          } else {
+            updated = [...prev];
+          }
         } else {
-          updated = [...prev];
+          updated = [...prev, { name: currentName, score: finalScore }];
         }
-      } else {
-        updated = [...prev, { name: currentName, score: finalScore }];
+        
+        updated.sort((a, b) => b.score - a.score);
+        return updated.slice(0, 10);
+      });
+
+      // Persist score to live Supabase leaderboard
+      if (supabase) {
+        supabase
+          .from('leaderboard')
+          .upsert({ name: currentName, score: finalScore }, { onConflict: 'name_normalized' })
+          .then(({ error }) => {
+            if (error) console.error('Failed to save score:', error.message);
+            fetchLeaderboard();
+          });
       }
-      
-      updated.sort((a, b) => b.score - a.score);
-      const top10 = updated.slice(0, 10);
-      localStorage.setItem('dino_leaderboard', JSON.stringify(top10));
-      return top10;
-    });
+    }
 
     setTimeout(() => {
       if(!canvasRef.current) return;
@@ -767,256 +810,239 @@ export default function App() {
       ctx.textAlign = "center";
       ctx.fillText("G A M E  O V E R", SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 - 40);
     }, 100);
-  }, []); 
+  }, [fetchLeaderboard]); 
 
   const ControlsGuide = () => (
-    <div className="flex justify-center gap-12 text-center bg-gray-100 p-4 rounded-xl border border-gray-300 w-full mx-auto shadow-inner">
+    <div className="stage-controls-guide text-center bg-gray-100 rounded-xl border border-gray-300 w-full mx-auto shadow-inner">
       <div>
-        <div className="text-3xl mb-1 drop-shadow-sm">✊</div>
-        <div className="text-sm font-bold text-gray-800">Closed Fist</div>
-        <div className="text-xs text-blue-600 uppercase tracking-wider font-black mt-1">Jump</div>
+        <div className="stage-controls-emoji mb-0.5 drop-shadow-sm">✊</div>
+        <div className="stage-controls-title font-bold text-gray-800">Closed Fist</div>
+        <div className="stage-controls-action text-blue-600 uppercase tracking-wider font-black mt-0.5">Jump</div>
       </div>
       <div>
-        <div className="text-3xl mb-1 drop-shadow-sm">🖐️</div>
-        <div className="text-sm font-bold text-gray-800">Open Palm</div>
-        <div className="text-xs text-green-600 uppercase tracking-wider font-black mt-1">Normal Run</div>
+        <div className="stage-controls-emoji mb-0.5 drop-shadow-sm">🖐️</div>
+        <div className="stage-controls-title font-bold text-gray-800">Open Palm</div>
+        <div className="stage-controls-action text-green-600 uppercase tracking-wider font-black mt-0.5">Normal Run</div>
       </div>
     </div>
   );
 
+  const LeaderboardList = () => (
+    leaderboard.length === 0 ? (
+      <div className="text-center text-gray-400 my-6 font-bold text-xs sm:text-sm">No scores yet.</div>
+    ) : (
+      <div className="space-y-2">
+        {leaderboard.map((entry, idx) => (
+          <div key={idx} className={`flex items-center justify-between p-2 rounded-lg border-2 ${idx === 0 ? 'bg-yellow-50 border-yellow-400 text-yellow-900 shadow-sm' : idx === 1 ? 'bg-gray-100 border-gray-300' : idx === 2 ? 'bg-orange-50 border-orange-200' : 'bg-white border-transparent'}`}>
+            <div className="flex items-center gap-2 overflow-hidden min-w-0">
+              <span className={`font-black w-4 text-center text-xs sm:text-sm shrink-0 ${idx === 0 ? 'text-yellow-600' : 'text-gray-400'}`}>{idx + 1}.</span>
+              <span className="font-bold truncate text-xs sm:text-sm" title={entry.name}>{entry.name}</span>
+            </div>
+            <span className="font-bold text-xs sm:text-sm ml-2 shrink-0">{entry.score}</span>
+          </div>
+        ))}
+      </div>
+    )
+  );
+
   return (
     <>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
-        body, html, #root { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #f3f4f6; }
-        .pixel-font { font-family: 'Press Start 2P', monospace; }
-      `}</style>
-
       {/* SCREENSAVER OVERLAY */}
-      <div className={`fixed inset-0 z-[200] bg-white flex flex-col items-center justify-center transition-opacity duration-1000 ${isScreensaver ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
-        <img src="/assets/transparent_bg.png" alt="SATA Logo" className="w-64 md:w-96 mb-12 drop-shadow-2xl animate-pulse" />
-        <h1 className="text-4xl md:text-6xl font-black tracking-widest text-black uppercase text-center drop-shadow-sm pixel-font leading-relaxed">
-          Play classic<br/>dino game
+      <div className={`fixed inset-0 z-[200] bg-white flex flex-col items-center justify-center p-6 transition-opacity duration-1000 ${isScreensaver ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <h1 className="text-[clamp(1.25rem,3.5vw+0.5rem,3rem)] font-black tracking-widest text-black uppercase text-center drop-shadow-sm pixel-font leading-relaxed max-w-full">
+          AI Gesture<br/>Dinosaur Game
         </h1>
-        <p className="mt-12 text-gray-500 font-bold uppercase tracking-widest animate-bounce">
+        <p className="mt-6 sm:mt-10 text-xs sm:text-base text-gray-500 font-bold uppercase tracking-widest animate-bounce text-center">
           Move mouse or show hand to start
         </p>
       </div>
 
-      <div className="fixed inset-0 w-full h-full flex flex-col items-center justify-center font-mono overflow-hidden bg-gray-100 px-4 py-8">
+      <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center font-mono bg-gray-100 app-shell">
         
-        {/* Header Setup */}
-        <div className="w-full max-w-[1400px] mb-4 flex items-center justify-center relative">
-          <h1 className="text-2xl md:text-3xl font-black text-black uppercase drop-shadow-sm pixel-font text-center">
-            SATA DINO
-          </h1>
-          <button 
-            onClick={() => setShowSettingsModal(true)} 
-            className="text-gray-400 hover:text-black transition-transform hover:rotate-90 cursor-pointer p-2 absolute right-0"
-            title="Settings & Calibration"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-          </button>
-        </div>
+        {/* Responsive Arena Shell: scales smoothly to fit both width and height on laptops/desktops, stacks cleanly on smaller screens */}
+        <div className="arena-shell flex flex-col">
 
-        {/* Main Application Layout */}
-        <div className="w-full max-w-[1400px] flex flex-col lg:flex-row gap-6 items-stretch">
-          
-          {/* Game Canvas Container */}
-          <div className="relative flex-1 shadow-2xl rounded-xl border-4 border-white bg-white overflow-hidden aspect-[1100/600]">
-            <canvas 
-              ref={canvasRef} 
-              width={SCREEN_WIDTH} 
-              height={SCREEN_HEIGHT}
-              className="w-full h-full bg-white block rendering-pixelated" 
-            />
+          {/* Header Setup */}
+          <div className="w-full mb-2 sm:mb-3 lg:mb-4 flex items-center justify-between gap-2 min-h-[2.75rem]">
+            <button
+              type="button"
+              onClick={() => setShowLeaderboardModal(true)}
+              className="lg:hidden relative z-20 shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg bg-black text-white text-xs font-bold shadow-sm active:scale-95 hover:bg-gray-800 cursor-pointer"
+              title="Open Leaderboard"
+              aria-label="Open Leaderboard"
+            >
+              <span aria-hidden="true">🏆</span>
+              <span>Board</span>
+            </button>
+            <h1 className="flex-1 text-[clamp(0.75rem,1.8vw+0.35rem,1.5rem)] font-black text-black uppercase drop-shadow-sm pixel-font text-center leading-snug">
+              AI Gesture Dinosaur Game
+            </h1>
+            <div className="lg:hidden w-[4.75rem] shrink-0" aria-hidden="true" />
+          </div>
+
+          {/* Main Application Layout */}
+          <div className="mobile-landscape-row w-full flex flex-col lg:flex-row gap-3 sm:gap-4 lg:gap-5 items-stretch">
             
-            {appState === 'LOADING_ASSETS' && (
-              <div className="absolute inset-0 bg-white flex flex-col items-center justify-center z-10">
-                <h1 className="text-3xl font-bold mb-4">Loading Assets...</h1>
-                <p className="text-gray-500 font-bold">Checking public/assets/...</p>
-              </div>
-            )}
+            {/* Game Canvas Container */}
+            <div className={`game-stage relative flex-1 min-w-0 shadow-2xl rounded-xl border-4 border-white bg-white overflow-hidden aspect-[1100/600] ${appState !== 'PLAYING' ? 'min-h-[300px] sm:min-h-0' : ''}`}>
+              <canvas 
+                ref={canvasRef} 
+                width={SCREEN_WIDTH} 
+                height={SCREEN_HEIGHT}
+                className="w-full h-full bg-white block rendering-pixelated" 
+              />
 
-            {appState === 'BOOTING' && (
-              <div className="absolute inset-0 bg-white flex flex-col items-center justify-center z-10">
-                <h1 className="text-3xl font-bold mb-4">Initializing AI</h1>
-                <p className="text-gray-500 font-bold mb-2">{bootMessage}</p>
-                <div className="w-8 h-8 border-4 border-gray-300 border-t-black rounded-full animate-spin mt-4"></div>
-              </div>
-            )}
+              {appState === 'PLAYING' && (
+                <button
+                  type="button"
+                  onClick={pauseGame}
+                  className="absolute top-2 left-2 z-20 px-2.5 py-1.5 rounded-lg bg-black/75 text-white text-xs font-bold hover:bg-black cursor-pointer"
+                  aria-label="Pause game"
+                >
+                  ⏸ Pause
+                </button>
+              )}
+              
+              {appState === 'LOADING_ASSETS' && (
+                <div className="absolute inset-0 bg-white flex flex-col items-center justify-center z-10 p-4 text-center">
+                  <h1 className="text-[clamp(1.1rem,2.5vw+0.4rem,1.875rem)] font-bold mb-2 sm:mb-4">Loading Assets...</h1>
+                  <p className="text-xs sm:text-base text-gray-500 font-bold">Checking public/assets/...</p>
+                </div>
+              )}
 
-            {appState === 'ERROR' && (
-              <div className="absolute inset-0 bg-white flex flex-col items-center justify-center z-10 p-8 text-center">
-                <h1 className="text-3xl font-bold text-red-600 mb-4">Setup Error</h1>
-                <p className="text-gray-700 font-bold">{cameraError || "Make sure camera permissions are granted."}</p>
-              </div>
-            )}
+              {appState === 'BOOTING' && (
+                <div className="absolute inset-0 bg-white flex flex-col items-center justify-center z-10 p-4 text-center">
+                  <h1 className="text-[clamp(1.1rem,2.5vw+0.4rem,1.875rem)] font-bold mb-2 sm:mb-4">Initializing AI</h1>
+                  <p className="text-xs sm:text-base text-gray-500 font-bold mb-2">{bootMessage}</p>
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 border-4 border-gray-300 border-t-black rounded-full animate-spin mt-2 sm:mt-4"></div>
+                </div>
+              )}
 
-            {appState === 'IDLE' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center z-10 bg-white/90 backdrop-blur-sm">
-                 <div className="mb-6">
-                   <img src="/assets/Dino/DinoRun1.png" alt="Dino" className="w-20 mx-auto mb-4 grayscale opacity-80" />
-                   <p className="text-center text-gray-500 mt-2 text-sm uppercase tracking-widest font-black">Hand Gesture Interactive Game</p>
-                 </div>
+              {appState === 'ERROR' && (
+                <div className="absolute inset-0 bg-white flex flex-col items-center justify-center z-10 p-4 sm:p-8 text-center overflow-y-auto">
+                  <h1 className="text-[clamp(1.1rem,2.5vw+0.4rem,1.875rem)] font-bold text-red-600 mb-2 sm:mb-4">Setup Error</h1>
+                  <p className="text-xs sm:text-base text-gray-700 font-bold max-w-md">{cameraError || "Make sure camera permissions are granted."}</p>
+                </div>
+              )}
 
-                 <ControlsGuide />
-
-                 <div className="mt-8 flex flex-col items-center gap-4">
-                   <input 
-                     type="text" 
-                     placeholder="Enter your Name..." 
-                     value={playerName}
-                     onChange={(e) => setPlayerName(e.target.value)}
-                     className="px-6 py-3 border-2 border-gray-300 rounded-xl text-center text-xl font-bold outline-none focus:border-black transition-colors w-80 shadow-inner placeholder-gray-400"
-                     maxLength={15}
-                   />
-                   <button 
-                     onClick={startGame}
-                     disabled={!playerName.trim()}
-                     className={`px-10 py-4 text-white font-bold rounded-xl text-xl transition-all w-80 shadow-lg ${playerName.trim() ? 'bg-black hover:bg-gray-800 hover:-translate-y-1 cursor-pointer' : 'bg-gray-300 cursor-not-allowed opacity-50'}`}
-                   >
-                     START GAME
-                   </button>
-                 </div>
-              </div>
-            )}
-
-            {appState === 'PAUSED' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center z-10 bg-white/70 backdrop-blur-sm">
-                 <div className="bg-white px-10 py-6 rounded-2xl shadow-2xl border-4 border-black text-center">
-                   <h2 className="text-4xl font-black tracking-widest mb-4">PAUSED</h2>
-                   <p className="text-gray-600 font-bold mb-6">Show <span className="bg-gray-200 px-2 py-1 rounded text-black shadow-sm border border-gray-300">OPEN PALM 🖐️</span> to resume</p>
-                   <button onClick={resumeGame} className="px-8 py-3 bg-black text-white font-bold rounded hover:bg-gray-800 cursor-pointer">RESUME NOW</button>
-                 </div>
-              </div>
-            )}
-
-            {appState === 'GAME_OVER' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center z-10 bg-white/70 backdrop-blur-sm pt-20">
-                 <ControlsGuide />
-                 <div className="mt-6 flex flex-col items-center gap-4">
-                   <div className="text-sm font-bold text-gray-600 uppercase tracking-widest">Playing As</div>
-                   <input 
-                     type="text" 
-                     value={playerName}
-                     onChange={(e) => setPlayerName(e.target.value)}
-                     className="px-6 py-3 border-2 border-gray-300 rounded-xl text-center text-xl font-bold outline-none focus:border-black transition-colors w-80 shadow-inner bg-white"
-                     maxLength={15}
-                   />
-                   <button 
-                     onClick={resetGame}
-                     disabled={!playerName.trim()}
-                     className={`px-10 py-4 text-white font-bold rounded-xl text-xl transition-all w-80 shadow-lg mt-1 flex items-center justify-center gap-2 ${playerName.trim() ? 'bg-black hover:bg-gray-800 hover:-translate-y-1 cursor-pointer' : 'bg-gray-400 cursor-not-allowed opacity-50'}`}
-                   >
-                     RESTART
-                   </button>
-                 </div>
-              </div>
-            )}
-          </div>
-          
-          {/* Right Sidebar: Leaderboard & Camera Layout */}
-          <div className="w-full lg:w-64 flex flex-col gap-6 flex-shrink-0">
-             
-             {/* Leaderboard Panel */}
-             <div className="flex-1 bg-white shadow-2xl rounded-xl border border-gray-200 flex flex-col overflow-hidden min-h-[300px]">
-               <div className="bg-black text-white p-5 text-center shadow-md z-10 relative">
-                 <h2 className="text-lg font-black tracking-widest uppercase">Leaderboard</h2>
-               </div>
-               
-               <div className="flex-1 overflow-y-auto bg-gray-50 p-3">
-                  {leaderboard.length === 0 ? (
-                    <div className="text-center text-gray-400 mt-10 font-bold text-sm">No scores yet.</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {leaderboard.map((entry, idx) => (
-                        <div key={idx} className={`flex items-center justify-between p-2 rounded-lg border-2 ${idx === 0 ? 'bg-yellow-50 border-yellow-400 text-yellow-900 shadow-sm' : idx === 1 ? 'bg-gray-100 border-gray-300' : idx === 2 ? 'bg-orange-50 border-orange-200' : 'bg-white border-transparent'}`}>
-                          <div className="flex items-center gap-2 overflow-hidden">
-                            <span className={`font-black w-4 text-center text-sm ${idx === 0 ? 'text-yellow-600' : 'text-gray-400'}`}>{idx + 1}.</span>
-                            <span className="font-bold truncate text-sm" title={entry.name}>{entry.name}</span>
-                          </div>
-                          <span className="font-bold">{entry.score}</span>
-                        </div>
-                      ))}
+              {appState === 'IDLE' && (
+                <div className="absolute inset-0 flex flex-col items-center z-10 bg-white/90 backdrop-blur-sm overflow-y-auto p-3 sm:p-5">
+                  <div className="stage-overlay-inner my-auto">
+                    <div className="text-center">
+                      <img src="/assets/Dino/DinoRun1.png" alt="Dino" className="stage-dino-icon mx-auto mb-1.5 grayscale opacity-80" />
+                      <p className="stage-subtitle text-center text-gray-500 uppercase tracking-widest font-black">Hand Gesture Interactive Game</p>
                     </div>
-                  )}
-               </div>
-             </div>
 
-             {/* Camera Feed Panel matching Leaderboard width */}
-             <div className={`bg-black shadow-2xl rounded-xl border-4 border-white overflow-hidden relative transition-opacity duration-300 ${['LOADING_ASSETS', 'BOOTING', 'ERROR'].includes(appState) ? 'opacity-0 z-0' : 'opacity-100 z-50'} aspect-[4/3] lg:h-48 lg:aspect-auto`}>
-               <CameraOverlay videoRef={videoRef} overlayCanvasRef={overlayCanvasRef} isReady={isAiReady} />
-             </div>
+                    <ControlsGuide />
 
+                    <div className="flex flex-col items-center gap-2.5 sm:gap-3 w-full">
+                      <input 
+                        type="text" 
+                        placeholder="Enter your Name..." 
+                        value={playerName}
+                        onChange={(e) => setPlayerName(e.target.value)}
+                        className="stage-input border-2 border-gray-300 rounded-xl text-center font-bold outline-none focus:border-black transition-colors shadow-inner placeholder-gray-400 bg-white"
+                        maxLength={15}
+                      />
+                      <button 
+                        onClick={startGame}
+                        disabled={!playerName.trim()}
+                        className={`stage-btn text-white font-bold rounded-xl transition-all shadow-lg ${playerName.trim() ? 'bg-black hover:bg-gray-800 hover:-translate-y-0.5 cursor-pointer' : 'bg-gray-300 cursor-not-allowed opacity-50'}`}
+                      >
+                        START GAME
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {appState === 'PAUSED' && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center z-10 bg-white/70 backdrop-blur-sm p-3 overflow-y-auto">
+                  <div className="bg-white px-5 py-4 sm:px-8 sm:py-6 rounded-2xl shadow-2xl border-4 border-black text-center max-w-full my-auto">
+                    <h2 className="text-[clamp(1.25rem,3vw+0.4rem,2.25rem)] font-black tracking-widest mb-2 sm:mb-4">PAUSED</h2>
+                    <p className="text-xs sm:text-base text-gray-600 font-bold mb-4 sm:mb-6">Show <span className="bg-gray-200 px-2 py-1 rounded text-black shadow-sm border border-gray-300">OPEN PALM 🖐️</span> to resume</p>
+                    <button onClick={resumeGame} className="px-6 py-2.5 sm:px-8 sm:py-3 bg-black text-white text-sm sm:text-base font-bold rounded-lg hover:bg-gray-800 cursor-pointer">RESUME NOW</button>
+                  </div>
+                </div>
+              )}
+
+              {appState === 'GAME_OVER' && (
+                <div className="absolute inset-0 flex flex-col items-center z-10 bg-white/75 backdrop-blur-sm overflow-y-auto p-3 sm:p-5">
+                  <div className="stage-overlay-inner my-auto pt-2 sm:pt-8 lg:pt-14">
+                    <ControlsGuide />
+                    <div className="flex flex-col items-center gap-2 sm:gap-3 w-full">
+                      <div className="text-xs sm:text-sm font-bold text-gray-600 uppercase tracking-widest">Playing As</div>
+                      <input 
+                        type="text" 
+                        value={playerName}
+                        onChange={(e) => setPlayerName(e.target.value)}
+                        className="stage-input border-2 border-gray-300 rounded-xl text-center font-bold outline-none focus:border-black transition-colors shadow-inner bg-white"
+                        maxLength={15}
+                      />
+                      <button 
+                        onClick={resetGame}
+                        disabled={!playerName.trim()}
+                        className={`stage-btn text-white font-bold rounded-xl transition-all shadow-lg flex items-center justify-center gap-2 ${playerName.trim() ? 'bg-black hover:bg-gray-800 hover:-translate-y-0.5 cursor-pointer' : 'bg-gray-400 cursor-not-allowed opacity-50'}`}
+                      >
+                        RESTART
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            
+            {/* Right Sidebar: Leaderboard (desktop only; enclosed modal on mobile) & Camera Feed */}
+            <div className="mobile-landscape-sidebar w-full lg:w-60 xl:w-64 flex-shrink-0 lg:relative">
+              <div className="mobile-landscape-sidebar-inner w-full flex flex-col gap-3 sm:gap-4 lg:gap-5 lg:absolute lg:inset-0">
+                 
+                 {/* Desktop Leaderboard Panel (enclosed behind header button on mobile/tablet) */}
+                 <div className="hidden lg:flex bg-white shadow-2xl rounded-xl border border-gray-200 flex-col overflow-hidden min-h-0 flex-1">
+                   <div className="bg-black text-white px-4 py-4 text-center shadow-md z-10 relative shrink-0">
+                     <h2 className="text-lg font-black tracking-widest uppercase">Leaderboard</h2>
+                   </div>
+                   
+                   <div className="flex-1 min-h-0 overflow-y-auto bg-gray-50 p-3">
+                      <LeaderboardList />
+                   </div>
+                 </div>
+
+                 {/* Camera Feed Panel */}
+                 <div className={`bg-black shadow-2xl rounded-xl border-4 border-white overflow-hidden relative transition-opacity duration-300 ${['LOADING_ASSETS', 'BOOTING', 'ERROR'].includes(appState) ? 'opacity-0 z-0' : 'opacity-100 z-50'} aspect-[4/3] max-h-48 sm:max-h-56 lg:max-h-none w-full max-w-xs mx-auto lg:max-w-none shrink-0`}>
+                   <CameraOverlay videoRef={videoRef} overlayCanvasRef={overlayCanvasRef} isReady={isAiReady} gesture={gesture} />
+                 </div>
+
+              </div>
+            </div>
+            
           </div>
-          
+
         </div>
         
-        {/* Settings Modal */}
-        {showSettingsModal && (
-          <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/60 backdrop-blur-sm">
-            <div className="bg-white p-6 rounded-2xl shadow-2xl w-96 border-2 border-gray-300">
-              
-              <div className="flex justify-between items-center mb-6">
-                <h3 className="text-2xl font-black uppercase tracking-wider text-black">Settings</h3>
-                <button onClick={() => setShowSettingsModal(false)} className="text-gray-500 hover:text-black font-bold text-xl cursor-pointer">✕</button>
+        {/* Mobile Enclosed Leaderboard Modal */}
+        {showLeaderboardModal && (
+          <div
+            className="fixed inset-0 z-[999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+            onClick={() => setShowLeaderboardModal(false)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl w-[min(24rem,100%)] max-h-[80dvh] flex flex-col overflow-hidden border-2 border-gray-300"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-black text-white px-5 py-4 flex items-center justify-between shrink-0">
+                <h3 className="text-lg font-black uppercase tracking-widest">🏆 Leaderboard</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowLeaderboardModal(false)}
+                  className="text-gray-300 hover:text-white font-bold text-xl cursor-pointer px-2 py-1"
+                  aria-label="Close leaderboard"
+                >
+                  ✕
+                </button>
               </div>
-              
-              <div className="space-y-4 mb-6">
-                 <div className="flex flex-col gap-1">
-                   <div className="flex justify-between items-end"><span className="text-sm font-bold text-gray-700">Base Speed</span><span className="font-bold text-gray-500">{baseSpeed}</span></div>
-                   <input type="range" min="4" max="25" step="1" value={baseSpeed} onChange={(e) => setBaseSpeed(Number(e.target.value))} className="w-full accent-gray-800 cursor-pointer"/>
-                 </div>
-                 
-                 <div className="flex flex-col gap-1">
-                   <div className="flex justify-between items-end"><span className="text-sm font-bold text-gray-700">Jump Power</span><span className="font-bold text-blue-600">{jumpVelocity}</span></div>
-                   <input type="range" min="6" max="14" step="0.5" value={jumpVelocity} onChange={(e) => setJumpVelocity(Number(e.target.value))} className="w-full accent-blue-600 cursor-pointer"/>
-                 </div>
-
-                 <div className="flex flex-col gap-1">
-                   <div className="flex justify-between items-end"><span className="text-sm font-bold text-gray-700">Gravity</span><span className="font-bold text-purple-600">{gravity}</span></div>
-                   <input type="range" min="0.3" max="1.5" step="0.02" value={gravity} onChange={(e) => setGravity(Number(e.target.value))} className="w-full accent-purple-600 cursor-pointer"/>
-                 </div>
-
-                 <div className="flex flex-col gap-1">
-                   <div className="flex justify-between items-end"><span className="text-sm font-bold text-gray-700">Height Arc</span><span className="font-bold text-green-600">{heightScale}</span></div>
-                   <input type="range" min="1" max="6" step="0.1" value={heightScale} onChange={(e) => setHeightScale(Number(e.target.value))} className="w-full accent-green-600 cursor-pointer"/>
-                 </div>
-
-                 <button onClick={saveConfig} className={`w-full py-3 font-bold rounded-lg transition-colors cursor-pointer mt-2 shadow-sm ${configSaved ? 'bg-green-500 text-white' : 'bg-black text-white hover:bg-gray-800'}`}>
-                   {configSaved ? "SAVED SUCCESSFULLY!" : "SAVE CONFIGURATION"}
-                 </button>
+              <div className="flex-1 min-h-0 overflow-y-auto bg-gray-50 p-4">
+                <LeaderboardList />
               </div>
-
-              <hr className="border-gray-200 mb-6" />
-
-              <div className="bg-red-50 p-4 rounded-xl border border-red-100">
-                 <h4 className="text-red-700 font-bold mb-3 uppercase text-sm tracking-wider flex items-center justify-between">
-                   Danger Zone
-                   <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-red-500" viewBox="0 0 20 20" fill="currentColor">
-                      <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-                   </svg>
-                 </h4>
-                 
-                 <input 
-                   type="password" 
-                   placeholder="Admin Password" 
-                   value={adminPassword} 
-                   onChange={(e) => {setAdminPassword(e.target.value); setAdminError('');}} 
-                   className="w-full px-3 py-2 border border-red-300 rounded focus:border-red-500 outline-none mb-2 font-bold shadow-inner" 
-                 />
-                 
-                 {adminError && <p className={`text-xs font-bold mb-2 ${adminError === 'Leaderboard Cleared Successfully!' ? 'text-green-600' : 'text-red-500'}`}>{adminError}</p>}
-                 
-                 <button onClick={handleClearLeaderboard} className="w-full py-2.5 bg-red-600 text-white font-bold rounded hover:bg-red-700 transition-colors shadow-sm cursor-pointer">
-                   Clear Leaderboard Data
-                 </button>
-              </div>
-
             </div>
           </div>
         )}

@@ -1,111 +1,250 @@
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
-
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
+  --target-size: 24px;
 }
 
-@media (prefers-color-scheme: dark) {
+@media (pointer: coarse) {
   :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
+    --target-size: 44px;
   }
 }
 
-body {
-  margin: 0;
-}
-
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
-h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-}
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
-}
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
-}
-p {
+html,
+body,
+#root {
   margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100dvh;
+  background-color: #f3f4f6;
+  -webkit-tap-highlight-color: transparent;
 }
 
-code,
-.counter {
-  font-family: var(--mono);
-  display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
+body {
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+img,
+video {
+  max-inline-size: 100%;
+}
+
+:where(button, input:not([type='range'], [type='checkbox'], [type='radio'])) {
+  min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
+}
+
+/* Keep inputs >= 16px on mobile to prevent iOS Safari auto-zoom */
+input[type='text'],
+input[type='password'] {
+  font-size: max(1rem, 16px);
+}
+
+.pixel-font {
+  font-family: 'Press Start 2P', monospace;
+}
+
+.rendering-pixelated {
+  image-rendering: pixelated;
+}
+
+.touch-game-surface {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.app-shell {
+  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+.arena-shell {
+  width: 100%;
+  max-width: 1400px;
+}
+
+@media (min-width: 1024px) {
+  .arena-shell {
+    max-width: min(1400px, calc(max(320px, 100dvh - 5.5rem) * 1100 / 600 + 17.5rem));
+  }
+}
+
+/* Mobile landscape phones: side-by-side compact layout so canvas + camera fit in short height */
+@media (orientation: landscape) and (max-height: 520px) and (max-width: 1023px) {
+  .arena-shell {
+    max-width: min(100%, calc(max(220px, 100dvh - 4rem) * 1100 / 600 + 13rem));
+  }
+
+  .mobile-landscape-row {
+    flex-direction: row !important;
+    align-items: stretch !important;
+  }
+
+  .mobile-landscape-sidebar {
+    width: 12rem !important;
+    position: relative !important;
+  }
+
+  .mobile-landscape-sidebar-inner {
+    position: absolute !important;
+    inset: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+  }
+}
+
+/* Container-driven responsive scaling for the game stage and its overlays */
+.game-stage {
+  container: stage / inline-size;
+}
+
+.stage-overlay-inner {
+  width: 100%;
+  max-width: 34rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.stage-controls-guide {
+  display: flex;
+  justify-content: center;
+  gap: 1.25rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.stage-controls-emoji {
+  font-size: 1.375rem;
+  line-height: 1.2;
+}
+
+.stage-controls-title {
+  font-size: 0.75rem;
+}
+
+.stage-controls-action {
+  font-size: 0.65rem;
+}
+
+.stage-dino-icon {
+  width: 2.5rem;
+}
+
+.stage-subtitle {
+  font-size: 0.6875rem;
+}
+
+.stage-input {
+  width: min(100%, 17rem);
+  padding: 0.55rem 0.875rem;
+  font-size: 1rem;
+}
+
+.stage-btn {
+  width: min(100%, 17rem);
+  padding: 0.65rem 1rem;
+  font-size: 1rem;
+}
+
+@container stage (inline-size >= 36rem) {
+  .stage-overlay-inner {
+    gap: 1rem;
+  }
+
+  .stage-controls-guide {
+    gap: 2.5rem;
+    padding: 0.875rem 1.25rem;
+  }
+
+  .stage-controls-emoji {
+    font-size: 1.75rem;
+  }
+
+  .stage-controls-title {
+    font-size: 0.875rem;
+  }
+
+  .stage-controls-action {
+    font-size: 0.75rem;
+  }
+
+  .stage-dino-icon {
+    width: 3.75rem;
+  }
+
+  .stage-subtitle {
+    font-size: 0.8125rem;
+  }
+
+  .stage-input {
+    width: min(100%, 19rem);
+    padding: 0.65rem 1rem;
+    font-size: 1.125rem;
+  }
+
+  .stage-btn {
+    width: min(100%, 19rem);
+    padding: 0.8rem 1.5rem;
+    font-size: 1.125rem;
+  }
+}
+
+@container stage (inline-size >= 52rem) {
+  .stage-overlay-inner {
+    gap: 1.35rem;
+  }
+
+  .stage-controls-guide {
+    gap: 3rem;
+    padding: 1rem 1.5rem;
+  }
+
+  .stage-controls-emoji {
+    font-size: 2rem;
+  }
+
+  .stage-dino-icon {
+    width: 4.75rem;
+  }
+
+  .stage-subtitle {
+    font-size: 0.875rem;
+  }
+
+  .stage-input {
+    width: min(100%, 20rem);
+    padding: 0.75rem 1.25rem;
+    font-size: 1.25rem;
+  }
+
+  .stage-btn {
+    width: min(100%, 20rem);
+    padding: 0.95rem 2rem;
+    font-size: 1.25rem;
+  }
 }
